@@ -1,0 +1,6 @@
+{
+  "name": "Морской Бой: Армада",
+  "description": "Тактическая онлайн-игра 1 на 1 с гнутыми кораблями, графикой 60 FPS, быстрыми реакциями и голосовой рацией Push-to-Talk.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Oswald', system-ui, sans-serif;
+    --font-sans: 'Manrope', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100dvh;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: #050d17;
+    color: #e2e8f0;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Perspective wrapper for smooth 3D Attack <-> Defense board flip */
+.board-perspective {
+  perspective: 1400px;
+}
+
+.board-card {
+  transform-style: preserve-3d;
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
+}
+
+.board-flip-out {
+  transform: rotateY(88deg) scale(0.94);
+  opacity: 0.25;
+}
+
+.board-flip-in {
+  transform: rotateY(0deg) scale(1);
+  opacity: 1;
+}
+
+/* Hide scrollbars cleanly for horizontal reaction strip on narrow phones */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Custom landscape layout helper for both landscape phones and wide desktops */
+@media (orientation: landscape) and (min-width: 560px) {
+  .armada-layout {
+    flex-direction: row !important;
+  }
+  .armada-board-stage {
+    flex: 1 1 auto !important;
+    height: 100% !important;
+  }
+  .armada-side-panel {
+    width: clamp(270px, 34vw, 390px) !important;
+    height: 100% !important;
+    border-top-width: 0 !important;
+    border-left-width: 1px !important;
+  }
+}
+
+@keyframes reaction-pop {
+  0% {
+    transform: translateY(-28px) scale(0.72);
+    opacity: 0;
+  }
+  55% {
+    transform: translateY(4px) scale(1.05);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes reaction-icon-bounce {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+  }
+  30% {
+    transform: scale(1.22) rotate(-8deg);
+  }
+  60% {
+    transform: scale(1.12) rotate(6deg);
+  }
+}
+
+.animate-reaction-pop {
+  animation: reaction-pop 0.36s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-reaction-icon {
+  animation: reaction-icon-bounce 0.85s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-card {
+    transition: opacity 0.2s ease;
+  }
+  .board-flip-out {
+    transform: none;
+    opacity: 0.3;
+  }
+  .animate-reaction-icon {
+    animation: none;
+  }
+}
