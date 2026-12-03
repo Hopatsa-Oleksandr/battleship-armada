@@ -235,4 +235,13 @@ export type NetPacket =
   | {
       type: 'PONG';
       t: number;
+    }
+    | {
+      type: 'SYNC_STATE';
+      screen: AppScreen;
+      ruleMode: FleetRuleMode;
+      ready: boolean;
+      enemyShotsOnMe: [string, CellShotState][];
+      mySunkShips: Ship[];
+      isHostTurn?: boolean;
     };

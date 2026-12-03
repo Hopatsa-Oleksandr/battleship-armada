@@ -4,9 +4,12 @@ import {
   Bot,
   Check,
   Copy,
+  Link2,
   Mic,
   MicOff,
   Radio,
+  RotateCcw,
+  Send,
   Swords,
   Users,
   Volume2,
@@ -15,6 +18,11 @@ import {
 import { FleetRuleMode } from '../game/types';
 import { MicStatus, NetworkStatus } from '../game/network';
 import { soundEngine } from '../game/sound';
+
+export interface SavedBattleSummary {
+  roomCode: string;
+  opponentName: string;
+}
 
 interface LobbyProps {
   playerName: string;
@@ -26,6 +34,9 @@ interface LobbyProps {
   roomCode: string;
   micStatus: MicStatus;
   muted: boolean;
+  savedSession: SavedBattleSummary | null;
+  onResumeSession: () => void;
+  onDiscardSession: () => void;
   onToggleMute: () => void;
   onRequestMic: () => Promise<boolean>;
   onStartAiGame: () => void;
@@ -33,6 +44,31 @@ interface LobbyProps {
   onJoinRoom: (code: string) => void;
   onCancelRoom: () => void;
 }
+
+const copyTextWithFallback = async (text: string): Promise<boolean> => {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below (needed in strict iframes)
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+};
 
 export const Lobby: React.FC<LobbyProps> = ({
   playerName,
@@ -44,6 +80,9 @@ export const Lobby: React.FC<LobbyProps> = ({
   roomCode,
   micStatus,
   muted,
+  savedSession,
+  onResumeSession,
+  onDiscardSession,
   onToggleMute,
   onRequestMic,
   onStartAiGame,
@@ -52,27 +91,47 @@ export const Lobby: React.FC<LobbyProps> = ({
   onCancelRoom,
 }) => {
   const [joinCode, setJoinCode] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [activeTab, setActiveTab] = useState<'online' | 'ai'>('online');
 
   const isWaiting = networkStatus === 'waiting' || networkStatus === 'initializing';
   const isConnecting = networkStatus === 'connecting';
 
+  const inviteUrl = roomCode
+    ? `${window.location.origin}${window.location.pathname}?room=${roomCode}`
+    : '';
+
   const handleCopyCode = async () => {
     soundEngine.unlock();
     soundEngine.playUiTick();
-    try {
-      await navigator.clipboard.writeText(roomCode);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Clipboard fallback not needed in strict sandbox
+    if (await copyTextWithFallback(roomCode)) {
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1800);
     }
+  };
+
+  const handleCopyInviteLink = async () => {
+    if (!inviteUrl) return;
+    soundEngine.unlock();
+    soundEngine.playUiTick();
+    if (await copyTextWithFallback(inviteUrl)) {
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    }
+  };
+
+  const handleShareTelegram = () => {
+    if (!inviteUrl) return;
+    soundEngine.unlock();
+    soundEngine.playUiTick();
+    const text = `⚓ Заходи в Морской Бой: Армада! Комната ${roomCode} — нажми на ссылку, войдёшь автоматически:`;
+    const tgUrl = `https://t.me/share/url?url=${encodeURIComponent(inviteUrl)}&text=${encodeURIComponent(text)}`;
+    window.open(tgUrl, '_blank', 'noopener,noreferrer');
   };
 
   return (
     <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[#050d17] text-slate-100">
-      {/* Subtle tactical radar ambient backdrop */}
       <div
         className="pointer-events-none absolute inset-0 opacity-45"
         style={{
@@ -81,7 +140,6 @@ export const Lobby: React.FC<LobbyProps> = ({
         }}
       />
 
-      {/* Top compact bar */}
       <header className="relative z-10 flex shrink-0 items-center justify-between border-b border-slate-800/80 bg-[#06111e]/85 px-4 py-2.5 backdrop-blur-md">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
@@ -132,7 +190,6 @@ export const Lobby: React.FC<LobbyProps> = ({
         </div>
       </header>
 
-      {/* Main Content Area — fits cleanly in both portrait and landscape */}
       <main className="relative z-10 flex flex-1 items-center justify-center overflow-y-auto px-4 py-3">
         <div className="grid w-full max-w-4xl grid-cols-1 gap-4 md:grid-cols-12 md:items-stretch">
           {/* Left Hero / Callsign & Rules Panel */}
@@ -147,7 +204,6 @@ export const Lobby: React.FC<LobbyProps> = ({
                 Гнутые корабли, рация Push-to-Talk и сражения в реальном времени.
               </p>
 
-              {/* Player Callsign */}
               <div className="mt-4">
                 <label
                   htmlFor="armada-callsign"
@@ -166,7 +222,6 @@ export const Lobby: React.FC<LobbyProps> = ({
                 />
               </div>
 
-              {/* Fleet Rule Mode Selector */}
               <div className="mt-4">
                 <span className="block text-xs font-semibold text-slate-300 mb-1.5">
                   Правила расстановки флота
@@ -215,7 +270,6 @@ export const Lobby: React.FC<LobbyProps> = ({
               </div>
             </div>
 
-            {/* Soft Walkie-Talkie Setup Row */}
             <div className="mt-4 flex items-center justify-between border-t border-slate-800/80 pt-3">
               <div className="text-xs text-slate-400">
                 Голосовая рация:{' '}
@@ -254,8 +308,41 @@ export const Lobby: React.FC<LobbyProps> = ({
 
           {/* Right Mode & Room Connection Panel */}
           <section className="flex flex-col justify-between rounded-2xl border border-slate-800/90 bg-[#081626]/90 p-4 sm:p-5 md:col-span-7">
-            {/* Mode Switcher */}
             <div>
+              {/* Resume interrupted battle banner */}
+              {savedSession && !isWaiting && !isConnecting && (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 p-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-amber-300">
+                      Незавершённый бой · Комната {savedSession.roomCode}
+                    </p>
+                    <p className="text-[11px] text-slate-300 truncate">
+                      Соперник: {savedSession.opponentName}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.unlock();
+                        onResumeSession();
+                      }}
+                      className="flex h-9 items-center gap-1.5 rounded-lg bg-amber-400 px-3 text-xs font-bold text-slate-950 hover:bg-amber-300 whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Вернуться в бой
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onDiscardSession}
+                      className="h-9 rounded-lg border border-slate-700 px-2.5 text-xs text-slate-400 hover:text-white"
+                    >
+                      Сбросить
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#050e1a] p-1">
                 <button
                   type="button"
@@ -298,7 +385,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                   {isWaiting ? (
                     <div className="rounded-xl border border-sky-500/40 bg-sky-950/25 p-4 text-center">
                       <p className="text-xs font-medium text-sky-300">
-                        Передайте этот 4-значный код сопернику
+                        Передайте код или отправьте ссылку-приглашение сопернику
                       </p>
                       <div className="mt-2 flex items-center justify-center gap-3">
                         <span className="font-mono-num text-4xl font-bold tracking-[0.25em] text-white">
@@ -310,12 +397,36 @@ export const Lobby: React.FC<LobbyProps> = ({
                             onClick={handleCopyCode}
                             className="flex h-10 w-10 items-center justify-center rounded-xl border border-sky-500/40 bg-sky-500/15 text-sky-300 transition hover:bg-sky-500/25"
                             aria-label="Скопировать код комнаты"
+                            title="Скопировать код"
                           >
-                            {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                            {copiedCode ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                           </button>
                         )}
                       </div>
-                      <p className="mt-2 text-xs text-slate-300">
+
+                      {roomCode && (
+                        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={handleCopyInviteLink}
+                            className="flex h-10 items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/25 whitespace-nowrap"
+                          >
+                            {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Link2 className="h-3.5 w-3.5" />}
+                            {copiedLink ? 'Ссылка скопирована!' : 'Скопировать ссылку'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleShareTelegram}
+                            className="flex h-10 items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 text-xs font-bold text-slate-950 transition hover:bg-sky-400 whitespace-nowrap"
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                            Пригласить в Telegram
+                          </button>
+                        </div>
+                      )}
+
+                      <p className="mt-2.5 text-xs text-slate-300">
                         {networkMessage || 'Ожидаем подключения соперника...'}
                       </p>
                       <button
@@ -328,7 +439,6 @@ export const Lobby: React.FC<LobbyProps> = ({
                     </div>
                   ) : (
                     <>
-                      {/* Create Room Block */}
                       <div className="rounded-xl border border-slate-800 bg-[#06111e] p-3.5">
                         <div className="flex items-center justify-between gap-3">
                           <div>
@@ -353,7 +463,6 @@ export const Lobby: React.FC<LobbyProps> = ({
                         </div>
                       </div>
 
-                      {/* Join Room Block */}
                       <div className="rounded-xl border border-slate-800 bg-[#06111e] p-3.5">
                         <h2 className="text-sm font-bold text-white">Войти по коду комнаты</h2>
                         <p className="mt-0.5 text-xs text-slate-400">

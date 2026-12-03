@@ -25,13 +25,15 @@ import { TacticalAI } from './game/ai';
 import { soundEngine } from './game/sound';
 import { MicStatus, NetworkStatus, networkManager } from './game/network';
 import { keepAliveManager } from './game/keepAlive';
-import { Lobby } from './components/Lobby';
+import { Lobby, SavedBattleSummary } from './components/Lobby';
 import { ShipPlacement } from './components/ShipPlacement';
 import { BattleBoardBridge, BattleScreen } from './components/BattleScreen';
 import { GameOverModal } from './components/GameOverModal';
 
 const MISS_PAUSE_MS = 1100;
 const FLIP_HALF_MS = 240;
+const SESSION_STORAGE_KEY = 'armada_online_session_v1';
+const SESSION_TTL_MS = 45 * 60 * 1000; // 45 минут
 
 const INITIAL_STATS: BattleStats = {
   myShots: 0,
@@ -40,6 +42,45 @@ const INITIAL_STATS: BattleStats = {
   enemyShots: 0,
   enemyHits: 0,
   enemySunkShips: 0,
+};
+
+interface PersistedSession {
+  roomCode: string;
+  role: PlayerRole;
+  ruleMode: FleetRuleMode;
+  playerName: string;
+  opponentName: string;
+  myShips: Ship[];
+  enemySunkShips: Ship[];
+  myShotsOnEnemy: [string, CellShotState][];
+  enemyShotsOnMe: [string, CellShotState][];
+  isMyTurn: boolean;
+  stats: BattleStats;
+  savedAt: number;
+}
+
+const loadPersistedSession = (): PersistedSession | null => {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PersistedSession;
+    if (!parsed?.roomCode || !parsed?.myShips?.length) return null;
+    if (Date.now() - (parsed.savedAt || 0) > SESSION_TTL_MS) {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const clearPersistedSession = (): void => {
+  try {
+    localStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
 };
 
 export default function App() {
@@ -60,6 +101,7 @@ export default function App() {
   const [muted, setMuted] = useState<boolean>(false);
   const [oceanEnabled, setOceanEnabled] = useState<boolean>(true);
   const [disconnectBanner, setDisconnectBanner] = useState<string | null>(null);
+  const [savedSession, setSavedSession] = useState<SavedBattleSummary | null>(null);
 
   // Placement readiness
   const [myReady, setMyReady] = useState<boolean>(false);
@@ -69,10 +111,10 @@ export default function App() {
   const [myShips, setMyShips] = useState<Ship[]>([]);
   const [enemyShipsRevealed, setEnemyShipsRevealed] = useState<Ship[]>([]);
   const [enemySunkShips, setEnemySunkShips] = useState<Ship[]>([]);
-  const [myShotsOnEnemy, setMyShotsOnEnemy] = useState<Map<string, CellShotState>>(
+  const [myShotsOnEnemy, setMyShotsOnEnemy] = useState>(
     () => new Map()
   );
-  const [enemyShotsOnMe, setEnemyShotsOnMe] = useState<Map<string, CellShotState>>(
+  const [enemyShotsOnMe, setEnemyShotsOnMe] = useState>(
     () => new Map()
   );
   const [isMyTurn, setIsMyTurn] = useState<boolean>(true);
@@ -95,8 +137,8 @@ export default function App() {
   const aiRef = useRef<TacticalAI>(new TacticalAI('bendable'));
   const aiShipsRef = useRef<Ship[]>([]);
   const myShipsRef = useRef<Ship[]>([]);
-  const myShotsMapRef = useRef<Map<string, CellShotState>>(new Map());
-  const enemyShotsMapRef = useRef<Map<string, CellShotState>>(new Map());
+  const myShotsMapRef = useRef>(new Map());
+  const enemyShotsMapRef = useRef>(new Map());
   const myHitsOnEnemySetRef = useRef<Set<string>>(new Set());
   const enemyHitsOnMeSetRef = useRef<Set<string>>(new Set());
   const pendingTimersRef = useRef<number[]>([]);
@@ -112,8 +154,8 @@ export default function App() {
   const rematchStateRef = useRef(rematchState);
   const screenRef = useRef<AppScreen>(screen);
   const gameOverRef = useRef(gameOver);
+  const isMyTurnRef = useRef<boolean>(isMyTurn);
 
-  // Pending outgoing online shot sync (tracks shell arrival vs network response)
   const pendingOnlineShotRef = useRef<{
     shotId: string;
     x: number;
@@ -152,6 +194,9 @@ export default function App() {
   useEffect(() => {
     gameOverRef.current = gameOver;
   }, [gameOver]);
+  useEffect(() => {
+    isMyTurnRef.current = isMyTurn;
+  }, [isMyTurn]);
 
   const scheduleTimeout = useCallback((fn: () => void, ms: number) => {
     const id = window.setTimeout(() => {
@@ -169,9 +214,57 @@ export default function App() {
     pendingTimersRef.current = [];
   }, []);
 
+  // Persist active online battle to localStorage after every state change
+  useEffect(() => {
+    if (gameMode === 'online' && screen === 'battle' && !gameOver && roomCode && myShips.length > 0) {
+      const payload: PersistedSession = {
+        roomCode,
+        role,
+        ruleMode,
+        playerName: playerName.trim() || 'Капитан',
+        opponentName,
+        myShips,
+        enemySunkShips,
+        myShotsOnEnemy: Array.from(myShotsOnEnemy.entries()),
+        enemyShotsOnMe: Array.from(enemyShotsOnMe.entries()),
+        isMyTurn,
+        stats,
+        savedAt: Date.now(),
+      };
+      try {
+        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // ignore quota errors
+      }
+    } else if (gameOver) {
+      clearPersistedSession();
+      setSavedSession(null);
+    }
+  }, [
+    gameMode,
+    screen,
+    gameOver,
+    roomCode,
+    role,
+    ruleMode,
+    playerName,
+    opponentName,
+    myShips,
+    enemySunkShips,
+    myShotsOnEnemy,
+    enemyShotsOnMe,
+    isMyTurn,
+    stats,
+  ]);
+
   // Manage Wake Lock & iframe KeepAlive during active gameplay/lobby wait
   useEffect(() => {
-    if (screen !== 'lobby' || networkStatus === 'waiting' || networkStatus === 'connected') {
+    if (
+      screen !== 'lobby' ||
+      networkStatus === 'waiting' ||
+      networkStatus === 'connected' ||
+      networkStatus === 'reconnecting'
+    ) {
       keepAliveManager.start();
     } else {
       keepAliveManager.stop();
@@ -187,7 +280,24 @@ export default function App() {
     };
   }, [clearAllTimers]);
 
-  // Trigger animated reaction overlay + synthesized audio
+  // Send authoritative local battle/placement state after reconnect (strict fog of war)
+  const sendSyncPacket = useCallback(() => {
+    const sunkMine = myShipsRef.current.filter((ship) =>
+      ship.cells.every((c) => enemyHitsOnMeSetRef.current.has(cellKey(c.x, c.y)))
+    );
+
+    networkManager.send({
+      type: 'SYNC_STATE',
+      screen: screenRef.current,
+      ruleMode: ruleModeRef.current,
+      ready: myReadyRef.current,
+      enemyShotsOnMe: Array.from(enemyShotsMapRef.current.entries()),
+      mySunkShips: sunkMine,
+      isHostTurn:
+        roleRef.current === 'host' ? isMyTurnRef.current : undefined,
+    });
+  }, []);
+
   const displayReaction = useCallback(
     (reactionId: ReactionId, senderName: string, isMe: boolean) => {
       soundEngine.playReaction(reactionId);
@@ -208,7 +318,6 @@ export default function App() {
     []
   );
 
-  // Smooth 3D flip transition between Attack and Defense screens
   const flipBoardTo = useCallback(
     (target: 'attack' | 'defense', afterFlip?: () => void) => {
       setIsFlipping(true);
@@ -216,6 +325,7 @@ export default function App() {
         bridgeRef.current?.clearTransientVfx();
         setDisplayedBoard(target);
         setIsMyTurn(target === 'attack');
+        isMyTurnRef.current = target === 'attack';
         scheduleTimeout(() => {
           setIsFlipping(false);
           setInputLocked(target !== 'attack');
@@ -249,6 +359,7 @@ export default function App() {
     (startingAsAttacker: boolean) => {
       resetBattleBuffers();
       setIsMyTurn(startingAsAttacker);
+      isMyTurnRef.current = startingAsAttacker;
       setDisplayedBoard(startingAsAttacker ? 'attack' : 'defense');
       setInputLocked(!startingAsAttacker);
       setScreen('battle');
@@ -257,6 +368,7 @@ export default function App() {
   );
 
   const enterRematchPlacement = useCallback(() => {
+    clearPersistedSession();
     resetBattleBuffers();
     setMyReady(false);
     setOpponentReady(false);
@@ -269,7 +381,6 @@ export default function App() {
     setScreen('placement');
   }, [resetBattleBuffers]);
 
-  // Apply result of MY shot against enemy (both AI and Online)
   const applyMyShotResult = useCallback(
     (
       x: number,
@@ -330,7 +441,6 @@ export default function App() {
         mySunkShips: prev.mySunkShips + (result === 'SUNK' ? 1 : 0),
       }));
 
-      // Optional witty AI reaction on big plays
       if (gameModeRef.current === 'ai' && !isGameOver) {
         if (result === 'SUNK' && sunkShip && sunkShip.size >= 3 && Math.random() < 0.75) {
           scheduleTimeout(() => {
@@ -360,12 +470,10 @@ export default function App() {
       }
 
       if (result === 'HIT' || result === 'SUNK') {
-        // Stay on Attack screen and shoot again!
         setInputLocked(false);
         return;
       }
 
-      // MISS: hold 1.1s so both players clearly see splash, then smoothly flip to Defense!
       setInputLocked(true);
       scheduleTimeout(() => {
         flipBoardTo('defense', () => {
@@ -378,13 +486,11 @@ export default function App() {
     [displayReaction, flipBoardTo, scheduleTimeout]
   );
 
-  // Process incoming shot on MY fleet (used by both AI and Online opponent)
   const handleIncomingShot = useCallback(
     (x: number, y: number, shotId?: string) => {
       if (gameOverRef.current) return;
       const evalRes = evaluateShot(myShipsRef.current, enemyHitsOnMeSetRef.current, x, y);
 
-      // In online mode, send authoritative result immediately (strict fog of war)
       if (gameModeRef.current === 'online' && shotId) {
         networkManager.send({
           type: 'FIRE_RESULT',
@@ -469,12 +575,10 @@ export default function App() {
         }
 
         if (evalRes.result === 'MISS') {
-          // Opponent missed: 1.1s pause so player sees splash, then 3D flip back to Attack!
           scheduleTimeout(() => {
             flipBoardTo('attack');
           }, MISS_PAUSE_MS);
         } else if (gameModeRef.current === 'ai') {
-          // AI hit or sunk: AI shoots again after realistic pacing
           scheduleTimeout(() => {
             scheduleAiShotRef.current?.();
           }, 760);
@@ -490,7 +594,6 @@ export default function App() {
     [displayReaction, flipBoardTo, scheduleTimeout]
   );
 
-  // Ref wrapper for recursive AI turn scheduling
   const scheduleAiShotRef = useRef<(() => void) | null>(null);
   scheduleAiShotRef.current = () => {
     if (gameOverRef.current || screenRef.current !== 'battle') return;
@@ -501,7 +604,6 @@ export default function App() {
     }, 520);
   };
 
-  // Player taps a cell on enemy radar during Attack mode
   const handleFireCell = useCallback(
     (x: number, y: number) => {
       if (inputLocked || !isMyTurn || gameOverRef.current) return;
@@ -509,6 +611,13 @@ export default function App() {
       if (myShotsMapRef.current.has(k)) return;
 
       keepAliveManager.notifyInteraction();
+
+      if (gameModeRef.current === 'online' && !networkManager.isConnected()) {
+        setDisconnectBanner('Нет связи с соперником — ждём восстановления сети...');
+        networkManager.forceReconnect();
+        return;
+      }
+
       setInputLocked(true);
       soundEngine.playCannonFire();
 
@@ -532,7 +641,6 @@ export default function App() {
         return;
       }
 
-      // Online PeerJS shot
       const shotId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       pendingOnlineShotRef.current = {
         shotId,
@@ -541,7 +649,13 @@ export default function App() {
         shellLanded: false,
       };
 
-      networkManager.send({ type: 'FIRE', x, y, shotId });
+      const sent = networkManager.send({ type: 'FIRE', x, y, shotId });
+      if (!sent) {
+        pendingOnlineShotRef.current = null;
+        setInputLocked(false);
+        networkManager.forceReconnect();
+        return;
+      }
 
       const onShellLanded = () => {
         const pending = pendingOnlineShotRef.current;
@@ -579,20 +693,29 @@ export default function App() {
 
         if (status === 'connected') {
           setDisconnectBanner(null);
-          // Exchange greeting + room rule mode (Host is authoritative for ruleMode)
           networkManager.send({
             type: 'HELLO',
             playerName: playerNameRef.current,
             ruleMode: roleRef.current === 'host' ? ruleModeRef.current : undefined,
           });
-          setMyReady(false);
-          setOpponentReady(false);
-          myReadyRef.current = false;
-          opponentReadyRef.current = false;
-          setScreen('placement');
-        } else if (status === 'disconnected' && screenRef.current !== 'lobby') {
+
+          if (screenRef.current === 'lobby') {
+            setMyReady(false);
+            setOpponentReady(false);
+            myReadyRef.current = false;
+            opponentReadyRef.current = false;
+            setScreen('placement');
+          } else {
+            // Reconnected mid-game or mid-placement: sync state instead of resetting!
+            pendingOnlineShotRef.current = null;
+            sendSyncPacket();
+          }
+        } else if (
+          (status === 'reconnecting' || status === 'disconnected') &&
+          screenRef.current !== 'lobby'
+        ) {
           setRemotePttActive(false);
-          setDisconnectBanner('Соперник отключился от комнаты');
+          setDisconnectBanner(message || 'Связь прервана — восстанавливаем соединение...');
         }
       },
       onMicStatusChange: (status) => {
@@ -606,6 +729,44 @@ export default function App() {
               setRuleMode(packet.ruleMode);
             }
             break;
+
+          case 'SYNC_STATE': {
+            if (screenRef.current === 'placement') {
+              setOpponentReady(packet.ready);
+              opponentReadyRef.current = packet.ready;
+              if (packet.ready && myReadyRef.current) {
+                enterBattlePhase(roleRef.current === 'host');
+              }
+            } else if (screenRef.current === 'battle') {
+              // Restore authoritative view of our shots on opponent's board
+              const syncedMyShots = new Map<string, CellShotState>(packet.enemyShotsOnMe);
+              myShotsMapRef.current = syncedMyShots;
+              setMyShotsOnEnemy(syncedMyShots);
+
+              const hitsSet = new Set<string>();
+              syncedMyShots.forEach((val, key) => {
+                if (val === 'hit' || val === 'sunk') hitsSet.add(key);
+              });
+              myHitsOnEnemySetRef.current = hitsSet;
+
+              if (packet.mySunkShips) {
+                setEnemySunkShips(packet.mySunkShips);
+              }
+
+              pendingOnlineShotRef.current = null;
+
+              if (roleRef.current === 'guest' && typeof packet.isHostTurn === 'boolean') {
+                const myTurnNow = !packet.isHostTurn;
+                setIsMyTurn(myTurnNow);
+                isMyTurnRef.current = myTurnNow;
+                setDisplayedBoard(myTurnNow ? 'attack' : 'defense');
+                setInputLocked(!myTurnNow);
+              } else if (roleRef.current === 'host') {
+                setInputLocked(!isMyTurnRef.current);
+              }
+            }
+            break;
+          }
 
           case 'READY':
             setOpponentReady(packet.ready);
@@ -636,7 +797,6 @@ export default function App() {
                 pending.packet = packet;
               }
             } else {
-              // Fallback if packet arrived out of band
               applyMyShotResult(
                 packet.x,
                 packet.y,
@@ -683,7 +843,115 @@ export default function App() {
         }
       },
     });
-  }, [applyMyShotResult, displayReaction, enterBattlePhase, enterRematchPlacement, handleIncomingShot]);
+  }, [
+    applyMyShotResult,
+    displayReaction,
+    enterBattlePhase,
+    enterRematchPlacement,
+    handleIncomingShot,
+    sendSyncPacket,
+  ]);
+
+  const handleJoinRoom = useCallback(async (code: string) => {
+    setGameMode('online');
+    setRole('guest');
+    roleRef.current = 'guest';
+    setOpponentName('Хост');
+    try {
+      await networkManager.joinRoom(code);
+      setRoomCode(code);
+    } catch {
+      // Handled by networkStatus/networkMessage callback
+    }
+  }, []);
+
+  // On mount: check ?room=XXXX invite link OR saved interrupted session
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const inviteCode = params.get('room')?.replace(/\D/g, '').slice(0, 4);
+
+    if (inviteCode && inviteCode.length === 4) {
+      // Clean URL so reload doesn't re-trigger old invite
+      window.history.replaceState({}, '', window.location.pathname);
+      void handleJoinRoom(inviteCode);
+      return;
+    }
+
+    const stored = loadPersistedSession();
+    if (stored) {
+      setSavedSession({
+        roomCode: stored.roomCode,
+        opponentName: stored.opponentName,
+      });
+    }
+  }, [handleJoinRoom]);
+
+  const handleResumeSession = async () => {
+    const stored = loadPersistedSession();
+    if (!stored) {
+      setSavedSession(null);
+      return;
+    }
+
+    setGameMode('online');
+    setRole(stored.role);
+    roleRef.current = stored.role;
+    setRuleMode(stored.ruleMode);
+    ruleModeRef.current = stored.ruleMode;
+    setPlayerName(stored.playerName);
+    playerNameRef.current = stored.playerName;
+    setOpponentName(stored.opponentName);
+    opponentNameRef.current = stored.opponentName;
+    setRoomCode(stored.roomCode);
+
+    myShipsRef.current = stored.myShips;
+    setMyShips(stored.myShips);
+    setEnemySunkShips(stored.enemySunkShips);
+
+    const myShotsMap = new Map<string, CellShotState>(stored.myShotsOnEnemy);
+    myShotsMapRef.current = myShotsMap;
+    setMyShotsOnEnemy(myShotsMap);
+    const myHits = new Set<string>();
+    myShotsMap.forEach((v, k) => {
+      if (v === 'hit' || v === 'sunk') myHits.add(k);
+    });
+    myHitsOnEnemySetRef.current = myHits;
+
+    const enemyShotsMap = new Map<string, CellShotState>(stored.enemyShotsOnMe);
+    enemyShotsMapRef.current = enemyShotsMap;
+    setEnemyShotsOnMe(enemyShotsMap);
+    const enemyHits = new Set<string>();
+    enemyShotsMap.forEach((v, k) => {
+      if (v === 'hit' || v === 'sunk') enemyHits.add(k);
+    });
+    enemyHitsOnMeSetRef.current = enemyHits;
+
+    setIsMyTurn(stored.isMyTurn);
+    isMyTurnRef.current = stored.isMyTurn;
+    setDisplayedBoard(stored.isMyTurn ? 'attack' : 'defense');
+    setInputLocked(!stored.isMyTurn);
+    setStats(stored.stats);
+    setGameOver(null);
+    setSavedSession(null);
+    setScreen('battle');
+    screenRef.current = 'battle';
+    setDisconnectBanner(`Восстанавливаем связь с комнатой ${stored.roomCode}...`);
+
+    try {
+      if (stored.role === 'host') {
+        await networkManager.createRoom(stored.roomCode, true);
+      } else {
+        await networkManager.joinRoom(stored.roomCode, true);
+      }
+    } catch {
+      // Handled by reconnect loop
+    }
+  };
+
+  const handleDiscardSession = () => {
+    clearPersistedSession();
+    setSavedSession(null);
+  };
 
   // Lobby handlers
   const handleStartAiGame = () => {
@@ -702,21 +970,10 @@ export default function App() {
   const handleCreateRoom = async () => {
     setGameMode('online');
     setRole('host');
+    roleRef.current = 'host';
     setOpponentName('Соперник');
     try {
       const code = await networkManager.createRoom();
-      setRoomCode(code);
-    } catch {
-      // Handled by networkStatus/networkMessage callback
-    }
-  };
-
-  const handleJoinRoom = async (code: string) => {
-    setGameMode('online');
-    setRole('guest');
-    setOpponentName('Хост');
-    try {
-      await networkManager.joinRoom(code);
       setRoomCode(code);
     } catch {
       // Handled by networkStatus/networkMessage callback
@@ -732,6 +989,8 @@ export default function App() {
 
   const handleExitToLobby = () => {
     clearAllTimers();
+    clearPersistedSession();
+    setSavedSession(null);
     networkManager.setPushToTalkActive(false);
     setLocalPttActive(false);
     setRemotePttActive(false);
@@ -746,7 +1005,6 @@ export default function App() {
     setScreen('lobby');
   };
 
-  // Placement confirm handler
   const handleConfirmFleet = (placedShips: Ship[]) => {
     myShipsRef.current = placedShips;
     setMyShips(placedShips);
@@ -772,7 +1030,6 @@ export default function App() {
     }
   };
 
-  // Quick Emotions handler (1.5s anti-spam cooldown)
   const handleSendReaction = (reactionId: ReactionId) => {
     const now = Date.now();
     if (now < reactionCooldownEnd) return;
@@ -791,7 +1048,6 @@ export default function App() {
     }
   };
 
-  // Rematch handler
   const handleRematch = () => {
     soundEngine.unlock();
     soundEngine.playUiTick();
@@ -810,7 +1066,6 @@ export default function App() {
     }
   };
 
-  // Audio toggles
   const handleToggleMute = () => {
     const next = !muted;
     setMuted(next);
@@ -841,11 +1096,14 @@ export default function App() {
           roomCode={roomCode}
           micStatus={micStatus}
           muted={muted}
+          savedSession={savedSession}
+          onResumeSession={() => void handleResumeSession()}
+          onDiscardSession={handleDiscardSession}
           onToggleMute={handleToggleMute}
           onRequestMic={handleRequestMic}
           onStartAiGame={handleStartAiGame}
           onCreateRoom={handleCreateRoom}
-          onJoinRoom={handleJoinRoom}
+          onJoinRoom={(code) => void handleJoinRoom(code)}
           onCancelRoom={handleCancelRoom}
         />
       )}
@@ -914,19 +1172,32 @@ export default function App() {
         />
       )}
 
-      {/* Opponent disconnect overlay */}
+      {/* Reconnecting / Disconnect overlay */}
       {disconnectBanner && screen !== 'lobby' && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-2xl border border-rose-500/40 bg-[#081626] p-5 text-center shadow-2xl">
-            <h3 className="font-display text-xl font-bold text-white">Связь прервана</h3>
+          <div className="w-full max-w-sm rounded-2xl border border-amber-500/40 bg-[#081626] p-5 text-center shadow-2xl">
+            <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
+            <h3 className="font-display text-xl font-bold text-white">Восстановление связи</h3>
             <p className="mt-1.5 text-xs sm:text-sm text-slate-300">{disconnectBanner}</p>
-            <button
-              type="button"
-              onClick={handleExitToLobby}
-              className="mt-4 h-11 w-full rounded-xl bg-sky-500 px-4 text-sm font-bold text-slate-950 hover:bg-sky-400"
-            >
-              Вернуться в меню
-            </button>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Партия сохранена. Как только сеть появится у обоих — бой продолжится автоматически.
+            </p>
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => networkManager.forceReconnect()}
+                className="h-11 w-full rounded-xl bg-sky-500 px-4 text-sm font-bold text-slate-950 hover:bg-sky-400"
+              >
+                Переподключиться сейчас
+              </button>
+              <button
+                type="button"
+                onClick={handleExitToLobby}
+                className="h-10 w-full rounded-xl border border-slate-700 bg-slate-900/80 px-4 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+              >
+                Выйти в меню (сбросить бой)
+              </button>
+            </div>
           </div>
         </div>
       )}
