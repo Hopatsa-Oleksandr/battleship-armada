@@ -4,7 +4,7 @@ import { NetPacket, PlayerRole } from './types';
 const PEER_PREFIX = 'armada-mb-2026-';
 const PING_INTERVAL_MS = 4_000;
 const HEARTBEAT_TIMEOUT_MS = 12_000;
-const RECONNECT_INTERVAL_MS = 3_500;
+const RECONNECT_INTERVAL_MS = 7_000;
 
 export type NetworkStatus =
   | 'idle'
@@ -133,7 +133,6 @@ export class NetworkManager {
 
       peer.on('connection', (conn) => {
         if (this.dataConn && this.dataConn.open) {
-          // Close stale connection if same peer is reconnecting
           try {
             this.dataConn.close();
           } catch {
@@ -307,7 +306,6 @@ export class NetworkManager {
       void this.attemptReconnect();
     }, RECONNECT_INTERVAL_MS);
 
-    // Try immediately as well
     void this.attemptReconnect();
   }
 
@@ -322,7 +320,13 @@ export class NetworkManager {
   public forceReconnect(): void {
     if (this.intentionalDisconnect || !this.roomCode || !this.currentRole) return;
     this.isAttemptingReconnect = false;
-    this.callbacks?.onStatusChange('reconnecting', 'Принудительное переподключение...');
+    try {
+      this.peer?.destroy();
+    } catch {
+      // ignore
+    }
+    this.peer = null;
+    this.callbacks?.onStatusChange('reconnecting', 'Пересоздаём канал связи...');
     void this.attemptReconnect();
   }
 
@@ -345,7 +349,6 @@ export class NetworkManager {
     this.isAttemptingReconnect = true;
 
     try {
-      // Clean old broken connections
       try {
         this.dataConn?.close();
       } catch {
@@ -361,30 +364,40 @@ export class NetworkManager {
       this.mediaConn = null;
 
       if (this.currentRole === 'host') {
-        if (this.peer && !this.peer.destroyed) {
-          if (this.peer.disconnected) {
-            this.peer.reconnect();
-          }
-          // Host peer is open and waiting for guest to reconnect
+        if (this.peer && !this.peer.destroyed && !this.peer.disconnected && this.peer.open) {
+          this.callbacks?.onStatusChange(
+            'reconnecting',
+            `Комната ${this.roomCode} активна — ждём соперника...`
+          );
           this.isAttemptingReconnect = false;
           return;
         }
 
-        // Recreate host peer with the exact same room code
+        try {
+          this.peer?.destroy();
+        } catch {
+          // ignore
+        }
+        this.peer = null;
+
         const peer = this.createPeerInstance(`${PEER_PREFIX}${this.roomCode}`);
         this.peer = peer;
+
         peer.on('open', () => {
           this.callbacks?.onStatusChange(
             'reconnecting',
-            `Комната ${this.roomCode} открыта — ждём соперника...`
+            `Комната ${this.roomCode} восстановлена — ждём соперника...`
           );
           this.isAttemptingReconnect = false;
         });
+
         peer.on('connection', (conn) => {
           this.remotePeerId = conn.peer;
           this.attachDataConnection(conn);
         });
+
         peer.on('call', (call) => this.handleIncomingCall(call));
+
         peer.on('error', () => {
           try {
             peer.destroy();
@@ -395,28 +408,31 @@ export class NetworkManager {
           this.isAttemptingReconnect = false;
         });
       } else {
-        // Guest: recreate clean peer if needed and connect to host
-        if (this.peer && !this.peer.destroyed && !this.peer.disconnected && this.peer.open) {
-          const conn = this.peer.connect(this.remotePeerId, { reliable: true });
-          this.attachDataConnection(conn);
-          this.isAttemptingReconnect = false;
-          return;
-        }
-
         try {
           this.peer?.destroy();
         } catch {
           // ignore
         }
+        this.peer = null;
+
         const peer = this.createPeerInstance();
         this.peer = peer;
+
         peer.on('open', () => {
           const conn = peer.connect(this.remotePeerId, { reliable: true });
           this.attachDataConnection(conn);
           this.isAttemptingReconnect = false;
         });
+
         peer.on('call', (call) => this.handleIncomingCall(call));
+
         peer.on('error', () => {
+          try {
+            peer.destroy();
+          } catch {
+            // ignore
+          }
+          if (this.peer === peer) this.peer = null;
           this.isAttemptingReconnect = false;
         });
       }
