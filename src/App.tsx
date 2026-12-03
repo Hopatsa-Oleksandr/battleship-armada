@@ -111,12 +111,8 @@ export default function App() {
   const [myShips, setMyShips] = useState<Ship[]>([]);
   const [enemyShipsRevealed, setEnemyShipsRevealed] = useState<Ship[]>([]);
   const [enemySunkShips, setEnemySunkShips] = useState<Ship[]>([]);
-  const [myShotsOnEnemy, setMyShotsOnEnemy] = useState>(
-    () => new Map()
-  );
-  const [enemyShotsOnMe, setEnemyShotsOnMe] = useState>(
-    () => new Map()
-  );
+  const [myShotsOnEnemy, setMyShotsOnEnemy] = useState(() => new Map<string, CellShotState>());
+const [enemyShotsOnMe, setEnemyShotsOnMe] = useState(() => new Map<string, CellShotState>());
   const [isMyTurn, setIsMyTurn] = useState<boolean>(true);
   const [displayedBoard, setDisplayedBoard] = useState<'attack' | 'defense'>('attack');
   const [isFlipping, setIsFlipping] = useState<boolean>(false);
@@ -137,8 +133,8 @@ export default function App() {
   const aiRef = useRef<TacticalAI>(new TacticalAI('bendable'));
   const aiShipsRef = useRef<Ship[]>([]);
   const myShipsRef = useRef<Ship[]>([]);
-  const myShotsMapRef = useRef>(new Map());
-  const enemyShotsMapRef = useRef>(new Map());
+  const myShotsMapRef = useRef(new Map<string, CellShotState>());
+const enemyShotsMapRef = useRef(new Map<string, CellShotState>());
   const myHitsOnEnemySetRef = useRef<Set<string>>(new Set());
   const enemyHitsOnMeSetRef = useRef<Set<string>>(new Set());
   const pendingTimersRef = useRef<number[]>([]);
